@@ -381,6 +381,9 @@ class App(ctk.CTk):
     def reactivate_reservation(self, reservation_id: int):
         reservations_view.reactivate_reservation(self, reservation_id)
 
+    def open_reservation_expenses(self, reservation_id: int):
+        reservations_view.open_reservation_expenses(self, reservation_id)
+
 
     # ============================================================
     # DASHBOARD

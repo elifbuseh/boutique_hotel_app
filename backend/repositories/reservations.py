@@ -48,13 +48,14 @@ def get_all_reservations():
                    r.check_in_date,
                    r.check_out_date,
                    r.status,
-                   r.total_amount,
+                   (r.total_amount + COALESCE(SUM(fi.quantity * fi.price), 0)) AS total_amount,
                    r.nightly_price,
                    COALESCE(r.guest_count, 1) AS guest_count,
                    COALESCE(array_remove(array_agg(DISTINCT rg_all.guest_id), NULL), ARRAY[]::int[]) AS guest_ids,
                    COALESCE(array_remove(array_agg(DISTINCT (g_all.first_name || ' ' || g_all.last_name)), NULL), ARRAY[]::text[]) AS guest_name_list
             FROM reservations r
             JOIN rooms rm ON r.room_id = rm.id
+            LEFT JOIN folio_items fi ON fi.reservation_id = r.id
             LEFT JOIN reservation_guests rg_all ON rg_all.reservation_id = r.id
             LEFT JOIN guests g_all ON g_all.id = rg_all.guest_id
             LEFT JOIN reservation_guests rg_primary ON rg_primary.reservation_id = r.id AND rg_primary.is_primary = TRUE
@@ -263,6 +264,195 @@ def update_reservation_status(reservation_id: int, new_status: str) -> bool:
         return True
     except Error as e:
         _handle_error("Rezervasyon durumu güncellenirken hata oluştu:", e)
+        if conn:
+            conn.rollback()
+        return False
+    finally:
+        if conn:
+            conn.close()
+
+
+def get_reservation_pricing(reservation_id: int):
+    """
+    Returns pricing/detail info for a reservation:
+    (id, guest_names, room_number, check_in_date, check_out_date, nightly_price, guest_count, total_amount)
+    """
+    conn = None
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+        _ensure_guest_count_column(cursor)
+        cursor.execute(
+            """
+            SELECT r.id,
+                   COALESCE(string_agg(DISTINCT g.first_name || ' ' || g.last_name, ', '), '') AS guest_names,
+                   rm.room_number,
+                   r.check_in_date,
+                   r.check_out_date,
+                   r.nightly_price,
+                   COALESCE(r.guest_count, 1) AS guest_count,
+                   r.total_amount
+            FROM reservations r
+            JOIN rooms rm ON r.room_id = rm.id
+            LEFT JOIN reservation_guests rg ON rg.reservation_id = r.id
+            LEFT JOIN guests g ON g.id = rg.guest_id
+            WHERE r.id = %s
+            GROUP BY r.id, rm.room_number;
+            """,
+            (reservation_id,),
+        )
+        return cursor.fetchone()
+    except Error as e:
+        _handle_error("Rezervasyon fiyat detaylari alinirken hata olustu:", e)
+        return None
+    finally:
+        if conn:
+            conn.close()
+
+
+def get_reservation_charges(reservation_id: int):
+    """
+    Returns list of extra folio items (harcamalar) for a reservation.
+    Each row: (id, service_id, service_name, category, quantity, price, line_total, created_at)
+    """
+    conn = None
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT fi.id,
+                   fi.service_id,
+                   COALESCE(s.name, 'Hizmet') AS service_name,
+                   COALESCE(s.category, '-') AS category,
+                   fi.quantity,
+                   fi.price,
+                   (fi.quantity * fi.price) AS line_total,
+                   fi.created_at
+            FROM folio_items fi
+            LEFT JOIN services s ON s.id = fi.service_id
+            WHERE fi.reservation_id = %s
+            ORDER BY fi.created_at;
+            """,
+            (reservation_id,),
+        )
+        return cursor.fetchall()
+    except Error as e:
+        _handle_error("Rezervasyon harcamalari alinirken hata olustu:", e)
+        return []
+    finally:
+        if conn:
+            conn.close()
+
+
+def get_services():
+    """Lists available services that can be added as charges."""
+    conn = None
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT id, name, category, price
+            FROM services
+            ORDER BY name;
+            """
+        )
+        return cursor.fetchall()
+    except Error as e:
+        _handle_error("Hizmet listesi alinirken hata olustu:", e)
+        return []
+    finally:
+        if conn:
+            conn.close()
+
+
+def add_reservation_charge(reservation_id: int, service_id: int, quantity: int = 1, price: float | None = None) -> bool:
+    """
+    Inserts a folio item for the given reservation.
+    If price is None, uses service.price from services table.
+    """
+    conn = None
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+
+        if price is None:
+            cursor.execute("SELECT price FROM services WHERE id = %s;", (service_id,))
+            row = cursor.fetchone()
+            if not row or row[0] is None:
+                raise ValueError("Hizmet fiyati bulunamadi.")
+            price = float(row[0])
+
+        cursor.execute(
+            """
+            INSERT INTO folio_items (reservation_id, service_id, quantity, price, created_at)
+            VALUES (%s, %s, %s, %s, NOW());
+            """,
+            (reservation_id, service_id, quantity, price),
+        )
+        conn.commit()
+        return True
+    except Error as e:
+        _handle_error("Harcama eklenirken hata olustu:", e)
+        if conn:
+            conn.rollback()
+        return False
+    finally:
+        if conn:
+            conn.close()
+
+
+def update_reservation_charge(folio_id: int, reservation_id: int, service_id: int, quantity: int = 1, price: float | None = None) -> bool:
+    """Updates an existing folio item."""
+    conn = None
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+
+        if price is None:
+            cursor.execute("SELECT price FROM services WHERE id = %s;", (service_id,))
+            row = cursor.fetchone()
+            if not row or row[0] is None:
+                raise ValueError("Hizmet fiyati bulunamadi.")
+            price = float(row[0])
+
+        cursor.execute(
+            """
+            UPDATE folio_items
+            SET service_id = %s,
+                quantity = %s,
+                price = %s
+            WHERE id = %s AND reservation_id = %s;
+            """,
+            (service_id, quantity, price, folio_id, reservation_id),
+        )
+        conn.commit()
+        return True
+    except Error as e:
+        _handle_error("Harcama guncellenirken hata olustu:", e)
+        if conn:
+            conn.rollback()
+        return False
+    finally:
+        if conn:
+            conn.close()
+
+
+def delete_reservation_charge(folio_id: int, reservation_id: int) -> bool:
+    """Deletes a folio item from a reservation."""
+    conn = None
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "DELETE FROM folio_items WHERE id = %s AND reservation_id = %s;",
+            (folio_id, reservation_id),
+        )
+        conn.commit()
+        return True
+    except Error as e:
+        _handle_error("Harcama silinirken hata olustu:", e)
         if conn:
             conn.rollback()
         return False

@@ -493,7 +493,7 @@ def build_reservations_list(app):
                     cursor="hand2",
                     justify="left",
                 )
-                lbl.bind("<Button-1>", lambda event, rid=res_id: app.toggle_expenses_popup(rid, force_show=True))
+                lbl.bind("<Button-1>", lambda event, rid=res_id: app.open_reservation_expenses(rid))
                 sticky_val = "w"
             else:
                 lbl = ctk.CTkLabel(
@@ -521,6 +521,18 @@ def build_reservations_list(app):
 
         action_frame = ctk.CTkFrame(row_frame, fg_color="transparent")
         action_frame.grid(row=0, column=7, padx=padding, pady=4, sticky="e")
+
+        btn_expenses = ctk.CTkButton(
+            action_frame,
+            text="Harcamalar",
+            width=90,
+            font=("Poppins", 10, "bold"),
+            fg_color="#e0f2fe",
+            hover_color="#bfdbfe",
+            text_color="#0f172a",
+            command=lambda rid=res_id: app.open_reservation_expenses(rid)
+        )
+        btn_expenses.pack(side="left", padx=4, pady=2)
 
         if is_cancelled:
             btn_restore = ctk.CTkButton(
@@ -845,3 +857,418 @@ def reset_edit_mode(app):
     if hasattr(app, "combo_guest_count"):
         app.combo_guest_count.set("1")
     rebuild_guest_selectors(app, 1)
+
+
+def open_reservation_expenses(app, reservation_id: int):
+    """Rezervasyon harcama/pansiyon detaylarini modalda gosterir (konaklama + ek harcamalar)."""
+    # Eski popup'u kapat
+    try:
+        if getattr(app, "expenses_popup", None) is not None:
+            app.expenses_popup.destroy()
+            app.expenses_popup = None
+    except Exception:
+        pass
+
+    try:
+        data = db.get_reservation_pricing(reservation_id)
+        charges = db.get_reservation_charges(reservation_id)
+        services = db.get_services()
+        if not data:
+            raise ValueError("Rezervasyon detaylari getirilemedi.")
+
+        res_id, guest_names, room_number, ci, co, nightly_price, guest_count, total_amount = data
+        guest_names = guest_names or "-"
+        guest_count = guest_count or 1
+        nights = (co - ci).days if ci and co else 0
+        nightly_price_f = float(nightly_price or 0)
+        lodging_total = nightly_price_f * max(nights, 0) * guest_count
+        extras_total = 0.0
+        for row in charges or []:
+            # row: id, service_id, name, category, qty, price, line_total, created_at
+            try:
+                extras_total += float(row[6] or 0)
+            except Exception:
+                extras_total += float(row[5] or 0)
+        display_total = float(total_amount) if total_amount is not None else lodging_total
+        grand_total = lodging_total + extras_total
+
+        modal = ctk.CTkToplevel(app)
+        modal.title(f"Rezervasyon Harcamalari (ID: {res_id})")
+        modal.geometry("780x520")
+        modal.transient(app)
+        modal.grab_set()
+        modal.focus_force()
+        app.expenses_popup = modal
+
+        container = ctk.CTkFrame(modal, corner_radius=12, fg_color=app.color_card)
+        container.pack(fill="both", expand=True, padx=12, pady=12)
+
+        header_frame = ctk.CTkFrame(container, fg_color="transparent")
+        header_frame.pack(fill="x", padx=10, pady=(10, 0))
+        ctk.CTkLabel(
+            header_frame,
+            text="Faturaya Harcama Ekle",
+            font=("Poppins", 16, "bold"),
+            text_color=app.color_text_main
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            header_frame,
+            text=f"Rezervasyon: #{res_id} (Oda #{room_number})",
+            font=app.font_subtitle,
+            text_color="#4b5563"
+        ).pack(anchor="w", pady=(0, 6))
+
+        info_frame = ctk.CTkFrame(container, fg_color=app.color_panel, corner_radius=10)
+        info_frame.pack(fill="x", padx=12, pady=(4, 10))
+        ctk.CTkLabel(info_frame, text="Misafir:", font=app.font_normal, text_color="#0f172a").grid(row=0, column=0, padx=10, pady=8, sticky="w")
+        ctk.CTkLabel(info_frame, text=guest_names, font=("Poppins", 12, "bold"), text_color=app.color_text_main).grid(row=0, column=1, padx=10, pady=8, sticky="w")
+        ctk.CTkLabel(info_frame, text="Tarih:", font=app.font_normal, text_color="#0f172a").grid(row=1, column=0, padx=10, pady=8, sticky="w")
+        ctk.CTkLabel(
+            info_frame,
+            text=f"Giris {ci.strftime('%Y-%m-%d')} • Cikis {co.strftime('%Y-%m-%d')} • Gece {nights} • Kisi {guest_count}",
+            font=app.font_normal,
+            text_color="#4b5563"
+        ).grid(row=1, column=1, padx=10, pady=8, sticky="w")
+
+        # Hizmet ekleme formu (webdeki modal gibi üstte, sade)
+        form_card = ctk.CTkFrame(container, fg_color=app.color_panel, corner_radius=10)
+        form_card.pack(fill="x", padx=12, pady=(4, 10))
+
+        form_card.columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            form_card,
+            text="Hizmet Adi",
+            font=app.font_normal,
+            text_color="#0f172a"
+        ).grid(row=0, column=0, padx=10, pady=(10, 4), sticky="w")
+
+        service_labels = []
+        service_map = {}
+        for sid, name, category, price in services:
+            label = f"{name} ({category or '-'} - {float(price or 0):.2f} TL)"
+            service_labels.append(label)
+            service_map[label] = (sid, price)
+
+        service_cb = ctk.CTkComboBox(
+            form_card,
+            width=320,
+            font=app.font_normal,
+            values=service_labels or ["Hizmet yok"],
+            state="readonly"
+        )
+        if service_labels:
+            service_cb.set(service_labels[0])
+        else:
+            service_cb.set("Hizmet yok")
+        service_cb.grid(row=0, column=1, padx=10, pady=(10, 4), sticky="ew")
+
+        ctk.CTkLabel(form_card, text="Adet", font=app.font_normal, text_color="#0f172a").grid(row=1, column=0, padx=10, pady=4, sticky="w")
+        qty_entry = ctk.CTkEntry(form_card, width=80, font=app.font_normal)
+        qty_entry.insert(0, "1")
+        qty_entry.grid(row=1, column=1, padx=10, pady=4, sticky="w")
+
+        msg_label = ctk.CTkLabel(form_card, text="", font=("Poppins", 10), text_color="#dc2626")
+        msg_label.grid(row=2, column=0, columnspan=2, padx=10, pady=(2, 6), sticky="w")
+
+        def add_charge():
+            selected = service_cb.get()
+            if selected not in service_map:
+                msg_label.configure(text="Hizmet seÇõn.", text_color="#dc2626")
+                return
+            try:
+                qty_val = int(qty_entry.get().strip() or "1")
+                if qty_val <= 0:
+                    raise ValueError
+            except Exception:
+                msg_label.configure(text="Adet 1 veya daha bÇôyÇôk olmali.", text_color="#dc2626")
+                return
+            service_id, _price = service_map[selected]
+            ok = db.add_reservation_charge(res_id, service_id, qty_val)
+            if ok:
+                msg_label.configure(text="Harcama eklendi.", text_color="#16a34a")
+                qty_entry.delete(0, "end")
+                qty_entry.insert(0, "1")
+                render_charges()
+            else:
+                msg_label.configure(text="Harcama eklenemedi.", text_color="#dc2626")
+
+        add_btn = ctk.CTkButton(
+            form_card,
+            text="Harcama Ekle",
+            width=140,
+            fg_color=app.color_accent if service_labels else "#d1d5db",
+            hover_color=app.color_accent_alt if service_labels else "#d1d5db",
+            text_color="white",
+            command=add_charge if service_labels else None
+        )
+        add_btn.grid(row=0, column=2, rowspan=2, padx=10, pady=8, sticky="e")
+        if not service_labels:
+            msg_label.configure(text="Hizmet tanimi bulunamadı. Önce services tablosuna kayit ekleyin.", text_color="#dc2626")
+
+        breakdown = ctk.CTkFrame(container, fg_color="#f8fafc", corner_radius=10)
+        breakdown.pack(fill="x", padx=16, pady=(2, 10))
+
+        ctk.CTkLabel(
+            breakdown,
+            text=f"Konaklama: {nightly_price_f:.2f} TL x {max(nights,0)} gece x {guest_count} kisi = {lodging_total:.2f} TL",
+            font=app.font_normal,
+            text_color="#0f172a"
+        ).pack(anchor="w", padx=12, pady=(10, 4))
+
+        ctk.CTkLabel(
+            breakdown,
+            text=f"Ek Harcamalar: {extras_total:.2f} TL",
+            font=app.font_normal,
+            text_color="#0f172a"
+        ).pack(anchor="w", padx=12, pady=(0, 4))
+
+        lbl_grand = ctk.CTkLabel(
+            breakdown,
+            text=f"Toplam (konaklama + ek): {grand_total:.2f} TL",
+            font=("Poppins", 13, "bold"),
+            text_color="#0f172a"
+        )
+        lbl_grand.pack(anchor="w", padx=12, pady=(0, 4))
+
+        if total_amount is not None and abs(display_total - lodging_total) > 0.01:
+            ctk.CTkLabel(
+                breakdown,
+                text=f"Kayitli toplam: {display_total:.2f} TL",
+                font=("Poppins", 11),
+                text_color="#6b7280"
+            ).pack(anchor="w", padx=12, pady=(0, 10))
+
+        # Ek harcamalar tablosu
+        charges_card = ctk.CTkFrame(container, fg_color=app.color_panel, corner_radius=10)
+        charges_card.pack(fill="both", expand=True, padx=16, pady=(6, 12))
+
+        header_row = ctk.CTkFrame(charges_card, fg_color="#e5e7eb", corner_radius=8)
+        header_row.pack(fill="x", padx=8, pady=(8, 4))
+        headers = ["Hizmet", "Kategori", "Adet", "Birim", "Tutar", "Tarih"]
+        widths = [200, 140, 60, 80, 90, 140]
+        for i, (h, w) in enumerate(zip(headers, widths)):
+            lbl = ctk.CTkLabel(header_row, text=h, width=w, font=("Poppins", 10, "bold"), text_color="#0f172a", anchor="w")
+            lbl.grid(row=0, column=i, padx=6, pady=6, sticky="w")
+
+        list_frame = ctk.CTkScrollableFrame(charges_card, fg_color="transparent", height=220, corner_radius=8)
+        list_frame.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+        def open_edit_modal(folio_id, current_service_id, current_qty, current_price):
+            modal_edit = ctk.CTkToplevel(modal)
+            modal_edit.title("Harcama Düzenle")
+            modal_edit.geometry("420x260")
+            modal_edit.transient(modal)
+            modal_edit.grab_set()
+
+            # Hizmet secimi
+            edit_service_cb = ctk.CTkComboBox(
+                modal_edit,
+                width=260,
+                font=app.font_normal,
+                values=service_labels or ["Hizmet yok"],
+                state="readonly"
+            )
+            default_label = None
+            for lbl, (sid, _) in service_map.items():
+                if sid == current_service_id:
+                    default_label = lbl
+                    break
+            if default_label:
+                edit_service_cb.set(default_label)
+            elif service_labels:
+                edit_service_cb.set(service_labels[0])
+            else:
+                edit_service_cb.set("Hizmet yok")
+            edit_service_cb.pack(padx=16, pady=(16, 6), anchor="w")
+
+            qty_edit = ctk.CTkEntry(modal_edit, width=80, font=app.font_normal)
+            qty_edit.insert(0, str(current_qty or 1))
+            qty_edit.pack(padx=16, pady=6, anchor="w")
+
+            msg_edit = ctk.CTkLabel(modal_edit, text="", font=("Poppins", 10), text_color="#dc2626")
+            msg_edit.pack(padx=16, pady=(2, 6), anchor="w")
+
+            def save_edit():
+                selected_lbl = edit_service_cb.get()
+                if selected_lbl not in service_map:
+                    msg_edit.configure(text="Hizmet seÇõn.", text_color="#dc2626")
+                    return
+                try:
+                    qv = int(qty_edit.get().strip() or "1")
+                    if qv <= 0:
+                        raise ValueError
+                except Exception:
+                    msg_edit.configure(text="Adet 1 veya daha bÇôyÇôk olmali.", text_color="#dc2626")
+                    return
+                sid, _pr = service_map[selected_lbl]
+                ok = db.update_reservation_charge(folio_id, res_id, sid, qv)
+                if ok:
+                    render_charges()
+                    modal_edit.destroy()
+                else:
+                    msg_edit.configure(text="GÇ¬ncelleme hatasi.", text_color="#dc2626")
+
+            def delete_charge():
+                ok = db.delete_reservation_charge(folio_id, res_id)
+                if ok:
+                    render_charges()
+                    modal_edit.destroy()
+                else:
+                    msg_edit.configure(text="Silme hatasi.", text_color="#dc2626")
+
+            btn_frame = ctk.CTkFrame(modal_edit, fg_color="transparent")
+            btn_frame.pack(padx=16, pady=10, anchor="e")
+            ctk.CTkButton(btn_frame, text="Sil", fg_color="#ef4444", hover_color="#dc2626", text_color="white",
+                          width=70, command=delete_charge).pack(side="left", padx=6)
+            ctk.CTkButton(btn_frame, text="Kaydet", fg_color=app.color_accent, hover_color=app.color_accent_alt,
+                          text_color="white", width=80, command=save_edit).pack(side="left", padx=6)
+
+        def render_charges():
+            for child in list_frame.winfo_children():
+                child.destroy()
+            current_charges = db.get_reservation_charges(res_id)
+            current_extras = 0.0
+            for row in current_charges or []:
+                try:
+                    current_extras += float(row[6] or 0)  # line_total
+                except Exception:
+                    current_extras += float(row[5] or 0)
+            lbl_grand.configure(text=f"Toplam (konaklama + ek): {(lodging_total + current_extras):.2f} TL")
+            if current_charges:
+                for row in current_charges:
+                    folio_id, svc_id, svc_name, category, qty, price, line_total, created_at = row
+                    vals = [
+                        svc_name or "-",
+                        category or "-",
+                        str(qty or 0),
+                        f"{float(price or 0):.2f} TL",
+                        f"{float(line_total or 0):.2f} TL",
+                        created_at.strftime("%Y-%m-%d") if created_at else "-",
+                    ]
+                    item_row = ctk.CTkFrame(list_frame, fg_color=app.color_card, corner_radius=6, height=36)
+                    item_row.pack(fill="x", padx=6, pady=2)
+                    item_row.pack_propagate(False)
+                    for i, (v, w) in enumerate(zip(vals, widths)):
+                        lbl = ctk.CTkLabel(item_row, text=v, width=w, font=app.font_normal, text_color="#111827", anchor="w")
+                        lbl.grid(row=0, column=i, padx=6, pady=6, sticky="w")
+                    action_btn = ctk.CTkButton(
+                        item_row,
+                        text="Düzenle",
+                        width=70,
+                        font=("Poppins", 10),
+                        fg_color="#d1d5db",
+                        hover_color="#9ca3af",
+                        text_color="#111827",
+                        command=lambda fid=folio_id, sid=svc_id, q=qty, p=price: open_edit_modal(fid, sid, q, p)
+                    )
+                    action_btn.grid(row=0, column=len(vals), padx=6, pady=6, sticky="e")
+            else:
+                empty_lbl = ctk.CTkLabel(
+                    list_frame,
+                    text="Ek harcama kaydi yok.",
+                    font=app.font_normal,
+                    text_color="#6b7280"
+                )
+                empty_lbl.pack(fill="x", padx=10, pady=12)
+
+        render_charges()
+
+        # Harcama ekleme formu
+        form_card = ctk.CTkFrame(container, fg_color=app.color_panel, corner_radius=10)
+        form_card.pack(fill="x", padx=16, pady=(4, 10))
+
+        ctk.CTkLabel(
+            form_card,
+            text="Hizmet Ekle",
+            font=("Poppins", 12, "bold"),
+            text_color=app.color_text_main
+        ).grid(row=0, column=0, columnspan=4, sticky="w", padx=10, pady=(10, 4))
+
+        service_labels = []
+        service_map = {}
+        for sid, name, category, price in services:
+            label = f"{name} ({category or '-'} - {float(price or 0):.2f} TL)"
+            service_labels.append(label)
+            service_map[label] = (sid, price)
+        service_cb = ctk.CTkComboBox(
+            form_card,
+            width=320,
+            font=app.font_normal,
+            values=service_labels or ["Hizmet yok"],
+            state="readonly"
+        )
+        if service_labels:
+            service_cb.set(service_labels[0])
+        else:
+            service_cb.set("Hizmet yok")
+        service_cb.grid(row=1, column=0, columnspan=2, padx=10, pady=6, sticky="w")
+
+        ctk.CTkLabel(form_card, text="Adet:", font=app.font_normal, text_color="#0f172a").grid(row=1, column=2, padx=6, pady=6, sticky="e")
+        qty_entry = ctk.CTkEntry(form_card, width=60, font=app.font_normal)
+        qty_entry.insert(0, "1")
+        qty_entry.grid(row=1, column=3, padx=10, pady=6, sticky="w")
+        qty_entry.bind("<KeyRelease>", lambda e: msg_label.configure(text=""))
+
+        msg_label = ctk.CTkLabel(form_card, text="", font=("Poppins", 10), text_color="#dc2626")
+        msg_label.grid(row=2, column=0, columnspan=4, padx=10, pady=(4, 6), sticky="w")
+
+        def add_charge():
+            selected = service_cb.get()
+            if selected not in service_map:
+                msg_label.configure(text="Hizmet seÇõn.", text_color="#dc2626")
+                return
+            try:
+                qty_val = int(qty_entry.get().strip() or "1")
+                if qty_val <= 0:
+                    raise ValueError
+            except Exception:
+                msg_label.configure(text="Adet 1 veya daha bÇôyÇôk olmali.", text_color="#dc2626")
+                return
+            service_id, _price = service_map[selected]
+            ok = db.add_reservation_charge(res_id, service_id, qty_val)
+            if ok:
+                msg_label.configure(text="Harcama eklendi.", text_color="#16a34a")
+                qty_entry.delete(0, "end")
+                qty_entry.insert(0, "1")
+                render_charges()
+            else:
+                msg_label.configure(text="Harcama eklenemedi.", text_color="#dc2626")
+
+        add_btn = ctk.CTkButton(
+            form_card,
+            text="Harcama Ekle",
+            width=140,
+            fg_color=app.color_accent if service_labels else "#d1d5db",
+            hover_color=app.color_accent_alt if service_labels else "#d1d5db",
+            text_color="white",
+            command=add_charge if service_labels else None
+        )
+        add_btn.grid(row=3, column=3, padx=10, pady=(4, 10), sticky="e")
+        if not service_labels:
+            msg_label.configure(text="Hizmet tanimi bulunamadı. Önce services tablosuna kayit ekleyin.", text_color="#dc2626")
+
+        btn_close = ctk.CTkButton(
+            container,
+            text="Kapat",
+            width=100,
+            fg_color="#e5e7eb",
+            hover_color="#d1d5db",
+            text_color="#111827",
+            command=modal.destroy
+        )
+        btn_close.pack(anchor="e", padx=16, pady=(0, 8))
+
+    except Exception as exc:
+        err_modal = ctk.CTkToplevel(app)
+        err_modal.title("Rezervasyon Harcamalari")
+        err_modal.geometry("420x200")
+        err_modal.transient(app)
+        err_modal.grab_set()
+        app.expenses_popup = err_modal
+        ctk.CTkLabel(
+            err_modal,
+            text=f"Detaylar yuklenemedi:\n{exc}",
+            font=app.font_normal,
+            text_color="#b91c1c"
+        ).pack(expand=True, fill="both", padx=18, pady=18)

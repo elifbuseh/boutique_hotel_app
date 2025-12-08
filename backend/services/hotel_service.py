@@ -141,6 +141,24 @@ def update_reservation(
 def update_reservation_status(reservation_id: int, new_status: str) -> bool:
     return reservations_repo.update_reservation_status(reservation_id, new_status)
 
+def get_reservation_pricing(reservation_id: int):
+    return reservations_repo.get_reservation_pricing(reservation_id)
+
+def get_reservation_charges(reservation_id: int):
+    return reservations_repo.get_reservation_charges(reservation_id)
+
+def get_services():
+    return reservations_repo.get_services()
+
+def add_reservation_charge(reservation_id: int, service_id: int, quantity: int = 1, price: float | None = None) -> bool:
+    return reservations_repo.add_reservation_charge(reservation_id, service_id, quantity, price)
+
+def update_reservation_charge(folio_id: int, reservation_id: int, service_id: int, quantity: int = 1, price: float | None = None) -> bool:
+    return reservations_repo.update_reservation_charge(folio_id, reservation_id, service_id, quantity, price)
+
+def delete_reservation_charge(folio_id: int, reservation_id: int) -> bool:
+    return reservations_repo.delete_reservation_charge(folio_id, reservation_id)
+
 
 # DASHBOARD
 def get_dashboard_stats():
