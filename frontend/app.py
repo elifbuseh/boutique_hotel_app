@@ -2,10 +2,11 @@ import customtkinter as ctk
 import tkinter as tk
 import tkinter.messagebox as mb
 from datetime import date, datetime
-from datetime import timedelta # Tarih hesaplamaları için eklendi
+from datetime import timedelta
 from backend.services import hotel_service as db
 from frontend import theme
 from frontend.views import dashboard_view, reservations_view, rooms_view, room_types_view, guests_view
+from frontend.views import landing_view # Landing View
 import sys, traceback
 
 # --- YENI RENK TANIMLARI ---
@@ -67,6 +68,7 @@ class App(ctk.CTk):
         self.status_popup = None
         self.guest_form_popup = None
         self.expenses_popup = None 
+        self.landing_frame = None # Landing frame referansı
 
         # Pencere basligi ve boyutu
         self.title("Boutique Hotel Management")
@@ -74,67 +76,45 @@ class App(ctk.CTk):
         self.minsize(1150, 700)
         self.configure(fg_color=self.color_bg)
 
-        # ===== UST BAR =====
-        topbar = ctk.CTkFrame(self, fg_color=self.color_sidebar, corner_radius=10) 
-        topbar.pack(fill="x", padx=20, pady=(15, 10))
-
-        top_left = ctk.CTkFrame(topbar, fg_color="transparent")
+        # ============================================================
+        # ADMIN PANELİ BİLEŞENLERİNİN OLUŞTURULMASI (Admin Paneli Kapalı Başlar)
+        # ============================================================
+        
+        # 1. TOP BAR (Admin İçin)
+        self.topbar = ctk.CTkFrame(self, fg_color=self.color_sidebar, corner_radius=10) 
+        
+        top_left = ctk.CTkFrame(self.topbar, fg_color="transparent")
         top_left.pack(side="left", padx=12, pady=10)
-
         ctk.CTkLabel(top_left, text="", fg_color="transparent").pack(anchor="w", pady=(4, 4))
-
-        top_right = ctk.CTkFrame(topbar, fg_color="transparent")
+        
+        top_right = ctk.CTkFrame(self.topbar, fg_color="transparent")
         top_right.pack(side="right", padx=12, pady=10)
 
         self.entry_search = ctk.CTkEntry(
-            top_right,
-            width=240,
-            height=34,
-            font=self.font_normal,
-            placeholder_text="Ara (misafir, oda, rezervasyon)",
-            corner_radius=8 
+            top_right, width=240, height=34, font=self.font_normal,
+            placeholder_text="Ara (misafir, oda, rezervasyon)", corner_radius=8 
         )
         self.entry_search.pack(side="left", padx=(0, 10))
         self.entry_search.bind("<Return>", lambda event: self.handle_search())
         self.entry_search.bind("<Escape>", lambda event: self.reset_search_box())
 
         quick_new_res = ctk.CTkButton(
-            top_right,
-            text="Yeni Rezervasyon",
-            font=self.font_normal,
-            fg_color=self.color_accent,
-            hover_color=NEW_ACCENT_HOVER,
-            text_color=ACCENT_TEXT,
-            height=34,
-            corner_radius=8,
+            top_right, text="Yeni Rezervasyon", font=self.font_normal,
+            fg_color=self.color_accent, hover_color=NEW_ACCENT_HOVER,
+            text_color=ACCENT_TEXT, height=34, corner_radius=8,
             command=self.show_reservations_view
         )
         quick_new_res.pack(side="left")
 
-        # ===== ANA FRAME (Sol menu + Sag icerik) =====
-        main_frame = ctk.CTkFrame(self, corner_radius=28, fg_color=self.color_panel)
-        main_frame.pack(fill="both", expand=True, padx=20, pady=10)
+        # 2. ANA ADMIN FRAME (SIDEBAR + CONTENT'i tutar)
+        self.main_admin_frame = ctk.CTkFrame(self, corner_radius=28, fg_color=self.color_panel)
 
         # ----- SOL SIDEBAR -----
-        self.sidebar = ctk.CTkFrame(
-            main_frame,
-            width=200,
-            corner_radius=28,
-            fg_color=self.color_sidebar
-        )
-        self.sidebar.pack(side="left", fill="y", padx=(0, 12), pady=12)
-
-        # Logo/Başlık alanı
-        logo_label = ctk.CTkLabel(
-            self.sidebar,
-            text="BS HOTEL\nAdmin Paneli",
-            justify="center",
-            font=("Poppins", 15, "bold"),
-            text_color="#f8fafc"
-        )
+        self.sidebar = ctk.CTkFrame(self.main_admin_frame, width=200, corner_radius=28, fg_color=self.color_sidebar)
+        
+        logo_label = ctk.CTkLabel(self.sidebar, text="BS HOTEL\nAdmin Paneli", justify="center", font=("Poppins", 15, "bold"), text_color="#f8fafc")
         logo_label.pack(pady=(16, 24))
 
-        # Nav butonları
         nav_container = ctk.CTkFrame(self.sidebar, fg_color="transparent")
         nav_container.pack(fill="both", expand=True, pady=10, padx=0)
 
@@ -145,39 +125,60 @@ class App(ctk.CTk):
         self.btn_guests = self._create_nav_button(nav_container, "👥 Misafirler", self.show_guests_view)
         self.btn_reservations = self._create_nav_button(nav_container, "🗓️ Rezervasyonlar", self.show_reservations_view)
 
-        # Exit butonu
+        # EXIT BUTONU TANIMI
         self.btn_logout = ctk.CTkButton(
-            self.sidebar,
-            text="Exit",
-            anchor="w",
-            fg_color=self.color_sidebar_dark,
-            hover_color=self.color_sidebar_dark,
+            self.sidebar, 
+            text="Exit", 
+            anchor="w", 
+            fg_color=self.color_sidebar_dark, 
+            hover_color=self.color_sidebar_dark, 
             text_color="#f8fafc", 
-            font=self.font_sidebar,
-            corner_radius=8
+            font=self.font_sidebar, 
+            corner_radius=8,
+            command=self.handle_exit # Metot bağlandı
         )
         self.btn_logout.pack(fill="x", padx=18, pady=(20, 15), side="bottom")
 
         # ----- SAG ICERIK ALANI -----
-        self.content = ctk.CTkFrame(
-            main_frame,
-            corner_radius=24,
-            fg_color=self.color_card
-        )
-        self.content.pack(side="left", fill="both", expand=True, pady=15, padx=(0, 15))
-
-        # Ekranlar
+        self.content = ctk.CTkFrame(self.main_admin_frame, corner_radius=24, fg_color=self.color_card)
+        
+        # Ekranlar (İçerik alanına yerleştirilecek)
         self.dashboard_frame = self.create_dashboard_frame(self.content) 
         self.rooms_frame = self.create_rooms_frame(self.content)
         self.room_types_frame = self.create_room_types_frame(self.content)
         self.guests_frame = self.create_guests_frame(self.content)
         self.reservations_frame = self.create_reservations_frame(self.content)
 
-        self.show_rooms_view()
-        self.set_active_nav(self.btn_rooms)
+        # ============================================================
+        # BAŞLANGIÇ: LANDING VIEW
+        # ============================================================
+        self.landing_frame = landing_view.create_landing_frame(self, self)
+        self.landing_frame.pack(fill="both", expand=True) # Sadece Landing view gösterilir.
+
 
     def show_login(self) -> bool:
         return True
+    
+    def handle_exit(self):
+        """Uygulamayı kapatma işlemini gerçekleştirir (Exit butonu komutu)."""
+        if mb.askyesno("Çıkış Onayı", "Uygulamadan çıkmak istediğinizden emin misiniz?"):
+            self.quit()
+
+    def show_admin_panel(self):
+        """Admin girişi başarılı olduğunda Landing view'i gizleyip paneli gösterir."""
+        if self.landing_frame and self.landing_frame.winfo_exists():
+            self.landing_frame.pack_forget()
+
+        # Admin Panelini göster
+        self.topbar.pack(fill="x", padx=20, pady=(15, 10))
+        self.main_admin_frame.pack(fill="both", expand=True, padx=20, pady=10)
+        
+        self.sidebar.pack(side="left", fill="y", padx=(0, 12), pady=12)
+        self.content.pack(side="left", fill="both", expand=True, pady=15, padx=(0, 15))
+
+        # İlk Admin ekranını yükle
+        self.show_dashboard() 
+
 
     # ============================================================
     # ORTAK YARDIMCI / GORUNUM GIZLEME
@@ -208,7 +209,7 @@ class App(ctk.CTk):
                 self.expenses_popup.transient(self) 
                 self.expenses_popup.configure(fg_color=self.color_panel)
                 
-                # reservations_view.create_expenses_popup_content(self, self.expenses_popup, reservation_id) 
+                reservations_view.create_expenses_popup_content(self, self.expenses_popup, reservation_id) 
                 
                 self.expenses_popup.protocol("WM_DELETE_WINDOW", self.close_expenses_popup)
             except Exception as e:
@@ -510,6 +511,7 @@ class App(ctk.CTk):
         results = []
 
         try:
+            # 6 sütun bekliyoruz: gid, first, last, email, phone, tc_no
             guests = db.get_all_guests()
             guest_hits = []
             for gid, first, last, email, phone, tc_no in guests:
@@ -522,6 +524,7 @@ class App(ctk.CTk):
             print("Arama (misafir) hatası:", e)
 
         try:
+            # 5 sütun bekliyoruz: rid, room_number, room_type_name, floor, status
             rooms = db.get_all_rooms()
             room_hits = []
             for rid, room_number, room_type_name, floor, status in rooms:
@@ -534,13 +537,17 @@ class App(ctk.CTk):
             print("Arama (oda) hatası:", e)
 
         try:
+            # Rezervasyon sorgunuzun 8 sütun döndürdüğünü varsayıyorum
+            # [res_id, guest_name, room_number, ci, co, status, total_amount, ...]
             reservations = db.get_all_reservations()
             res_hits = []
             for r in reservations:
+                # Veritabanından gelen sütun sayısına göre bu indisler değişebilir!
                 res_id = r[0]
-                guest_names = r[3] or ""
-                room_no = r[4]
-                status = r[7] or ""
+                guest_names = r[1] or "" # Kontrol edin: misafir adı 1. indiste mi?
+                room_no = r[2]
+                status = r[5] or ""      # Kontrol edin: durum 5. indiste mi?
+
                 blob = f"{res_id} {guest_names} {room_no} {status}".lower()
                 if query in blob:
                     res_hits.append(f"Rez #{res_id}: {guest_names} - Oda #{room_no} - {status}")

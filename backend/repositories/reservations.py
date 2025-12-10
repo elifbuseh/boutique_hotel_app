@@ -1,11 +1,13 @@
 from datetime import date
 from psycopg2 import Error
 from psycopg2.extras import execute_values
-from backend.database import get_connection, _handle_error
+# DÜZELTİLDİ: 'database' kelimesi 'from ... import' listesinden kaldırıldı.
+from backend.database import get_connection, _handle_error 
+import backend.database as database_mod # Modülün tamamı bu şekilde import edilmelidir (Gerekliyse)
 
 
 def _ensure_guest_count_column(cursor):
-    """Adds guest_count column if it does not exist yet (default 1)."""
+    """Adds guest_count_count column if it does not exist yet (default 1)."""
     try:
         cursor.execute("ALTER TABLE reservations ADD COLUMN IF NOT EXISTS guest_count INTEGER DEFAULT 1;")
         cursor.connection.commit()
@@ -27,12 +29,7 @@ def _replace_reservation_guests(cursor, reservation_id: int, guest_ids: list[int
 
 
 def get_all_reservations():
-    """
-    Returns reservations with aggregated guest info.
-    Row shape:
-    (id, primary_guest_id, room_id, guest_names_str, room_number, check_in_date, check_out_date,
-     status, total_amount, nightly_price, guest_count, guest_ids_array, guest_name_list)
-    """
+    """Tüm rezervasyonları detaylı olarak getirir."""
     conn = None
     try:
         conn = get_connection()
@@ -79,7 +76,7 @@ def room_has_conflict(
     exclude_reservation_id: int | None = None,
     requested_guest_count: int = 1,
 ) -> bool:
-    """Conflict if overlapping CONFIRMED/CHECKED_IN reservations exceed capacity."""
+    """Odanın belirtilen tarihlerde misafir sayısı veya zaman çakışması olup olmadığını kontrol eder."""
     conn = None
     try:
         conn = get_connection()
@@ -144,7 +141,7 @@ def insert_reservation(
     guest_ids: list[int] | None = None,
     status: str = "CONFIRMED",
 ) -> int | None:
-    """Inserts a new reservation and writes reservation_guests rows."""
+    """Yeni rezervasyon ekler."""
     conn = None
     try:
         nights = (check_out - check_in).days
@@ -199,7 +196,7 @@ def update_reservation(
     guest_ids: list[int] | None = None,
     status: str = "CONFIRMED",
 ) -> bool:
-    """Updates reservation and rewrites reservation_guests."""
+    """Mevcut rezervasyonu günceller."""
     conn = None
     try:
         nights = (check_out - check_in).days
@@ -246,7 +243,7 @@ def update_reservation(
 
 
 def update_reservation_status(reservation_id: int, new_status: str) -> bool:
-    """Updates reservation status."""
+    """Rezervasyonun durumunu (Check-in, Check-out, vs.) günceller."""
     conn = None
     try:
         conn = get_connection()
@@ -273,10 +270,7 @@ def update_reservation_status(reservation_id: int, new_status: str) -> bool:
 
 
 def get_reservation_pricing(reservation_id: int):
-    """
-    Returns pricing/detail info for a reservation:
-    (id, guest_names, room_number, check_in_date, check_out_date, nightly_price, guest_count, total_amount)
-    """
+    """Rezervasyon fiyat detaylarını getirir."""
     conn = None
     try:
         conn = get_connection()
@@ -311,10 +305,7 @@ def get_reservation_pricing(reservation_id: int):
 
 
 def get_reservation_charges(reservation_id: int):
-    """
-    Returns list of extra folio items (harcamalar) for a reservation.
-    Each row: (id, service_id, service_name, category, quantity, price, line_total, created_at)
-    """
+    """Rezervasyona ait harcamaları (Folio Items) getirir."""
     conn = None
     try:
         conn = get_connection()
@@ -346,7 +337,7 @@ def get_reservation_charges(reservation_id: int):
 
 
 def get_services():
-    """Lists available services that can be added as charges."""
+    """Harcama ekleme için tüm hizmet listesini getirir."""
     conn = None
     try:
         conn = get_connection()
@@ -368,10 +359,7 @@ def get_services():
 
 
 def add_reservation_charge(reservation_id: int, service_id: int, quantity: int = 1, price: float | None = None) -> bool:
-    """
-    Inserts a folio item for the given reservation.
-    If price is None, uses service.price from services table.
-    """
+    """Yeni bir harcama (Folio Item) ekler."""
     conn = None
     try:
         conn = get_connection()
@@ -404,7 +392,7 @@ def add_reservation_charge(reservation_id: int, service_id: int, quantity: int =
 
 
 def update_reservation_charge(folio_id: int, reservation_id: int, service_id: int, quantity: int = 1, price: float | None = None) -> bool:
-    """Updates an existing folio item."""
+    """Mevcut harcamayı günceller."""
     conn = None
     try:
         conn = get_connection()
@@ -440,7 +428,7 @@ def update_reservation_charge(folio_id: int, reservation_id: int, service_id: in
 
 
 def delete_reservation_charge(folio_id: int, reservation_id: int) -> bool:
-    """Deletes a folio item from a reservation."""
+    """Harcamayı siler."""
     conn = None
     try:
         conn = get_connection()
@@ -456,6 +444,54 @@ def delete_reservation_charge(folio_id: int, reservation_id: int) -> bool:
         if conn:
             conn.rollback()
         return False
+    finally:
+        if conn:
+            conn.close()
+
+# MÜŞTERİ/LANDING VİEW İÇİN YENİ EKLENEN METOT (6 sütun döndürmek için düzeltildi)
+def get_available_rooms_by_date(check_in_date: date, check_out_date: date):
+    """
+    Belirtilen tarihler arasında boş olan odaları (Oda No, Tip Adı, Fiyat, Kapasite, Açıklama) döndürür.
+    """
+    conn = None
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+        
+        sql = """
+        SELECT
+            r.id, 
+            r.room_number, 
+            rt.name, 
+            rt.base_price,
+            (rt.capacity_adult + COALESCE(rt.capacity_child, 0)) AS capacity, -- Kapasite hesaplama
+            rt.description
+        FROM rooms r
+        JOIN room_types rt ON r.room_type_id = rt.id
+        WHERE r.status IN ('AVAILABLE', 'CLEAN')
+          AND r.id NOT IN (
+            SELECT room_id FROM reservations
+            WHERE (
+                (check_in_date < %s AND check_out_date > %s) OR
+                (check_in_date >= %s AND check_in_date < %s)
+            ) AND status NOT IN ('CANCELLED', 'CHECKED_OUT')
+        );
+        """
+        
+        params = (check_out_date, check_in_date, check_in_date, check_out_date)
+        
+        cursor.execute(sql, params)
+        results = cursor.fetchall()
+        return results
+
+    except Exception as e:
+        if isinstance(e, Error):
+            _handle_error("Reservations repo'da müsaitlik kontrolü hatası:", e)
+        else:
+             print(f"HATA (reservations_repo.get_available_rooms_by_date): {e}")
+
+        return []
+        
     finally:
         if conn:
             conn.close()
